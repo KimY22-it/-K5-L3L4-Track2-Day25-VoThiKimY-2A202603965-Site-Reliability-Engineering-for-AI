@@ -46,11 +46,20 @@ Chờ `Retry-After` từ một giây trở lên đã vượt mục tiêu 800 ms 
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`:
+`main-large` có 6 decode slot. Với mức công suất khoảng 15 request/s được mô tả trong lượt fairness, mỗi request giữ slot trung bình khoảng `6 / 15 ≈ 0,4` giây nếu các slot đều bận. 
+Tôi đặt `tenant_rate_per_s = 8` để tenant có tải đều 5 request/s còn dư địa, trong khi một tenant gửi 30 request/s chỉ có thể duy trì khoảng 8 request/s sau khi hết burst. 
+Hai luồng khi đó đưa vào khoảng `8 + 5 = 13` request/s, dưới ước lượng công suất. `tenant_burst = 10` cho phép hấp thụ dao động ngắn của tải, nhưng cũng có thể lấp cả 6 slot. 
+Tôi chọn ngưỡng shedding 12 request đang xử lý để giới hạn số request có thể chờ thêm. Lượt chỉ có bucket cho `shop.good_rate = 100%` (`results/c-bucket/fairness.json`).
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau:
+Ở mốc cuối phần B, `shop` có good rate 16,67% và p95 TTFT 10.014,4 ms. `noisy` có good rate 4,92% và p95 TTFT 10.892,8 ms (`results/c-before/fairness.json`). Với bucket và shedding, `shop` đạt 100% và 386,5 ms, còn `noisy` đạt 28,20% và 422,7 ms (`results/fairness.json`). So với lượt chỉ có bucket, p95 của `shop` giảm từ 638,1 xuống 386,5 ms, còn good rate của `noisy` giảm từ 29,18% xuống 28,20% (`results/c-bucket/fairness.json`). 
+Log cuối ghi 216 request `noisy` bị bucket chặn và 3 request `noisy` nhận 503 sớm do `shed` (`results/fairness.requests.jsonl`). Từ chối sớm tránh đưa thêm request vào hàng đợi khi gateway đã có nhiều request đang xử lý, bảo vệ độ trễ của các request đã được nhận với chi phí là một số request bị từ chối.
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+**C3.** Token bucket khi có nhiều replica và bản production:
+Với ba replica và một bucket trong bộ nhớ trên mỗi replica, một tenant trải tải qua cả ba có thể dùng tổng hạn mức refill và burst lên tới ba lần giá trị cấu hình cho một replica. 
+Trong production, có thể dùng một bucket Redis chung cho mỗi tenant và dùng Lua để đọc trạng thái, refill, trừ token và cập nhật thời điểm trong một thao tác nguyên tử. 
+Nên tính hạn mức theo chi phí token đầu vào và đầu ra, chẳng hạn giữ chỗ theo giới hạn đầu ra ở lúc nhận request rồi đối soát theo token sinh thực tế sau khi stream kết thúc.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
