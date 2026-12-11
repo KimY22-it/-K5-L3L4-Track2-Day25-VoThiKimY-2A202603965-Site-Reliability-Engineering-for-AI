@@ -63,11 +63,31 @@ Nên tính hạn mức theo chi phí token đầu vào và đầu ra, chẳng h�
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1.** Đầu gối trước và sau, goodput theo offered:
+Chạy ramp open-loop với policy starter từ commit `a8eaf6c` và với policy sau phần C. 
+`first_step_below_slo_rps` là **16 req/s** ở cả hai lượt. Đây là bậc đầu tiên mà tỷ lệ request vừa thành công vừa có TTFT ≤ 800 ms thấp hơn 99%. Ở bậc đó, p95 TTFT giảm từ 839,8 xuống 490,6 ms, nhưng `good_rate` của policy sau C vẫn chỉ đạt 93,33%. 
+Khi tăng offered load đến 28 req/s, goodput của starter giảm còn 3,00 req/s, còn policy sau C giữ được 16,67 req/s, bằng 100% `max_goodput_rps` của lượt đó và vượt ngưỡng chấm 80%. 
+Nguồn: `results/before/ramp.csv`, `results/before/ramp_meta.json`, `results/ramp.csv` và `results/ramp_meta.json`.
 
-**D2.** Kiểm Little's law: _(điền)_
+| Offered (req/s) | Goodput starter (req/s) | Goodput sau C (req/s) |
+|---:|---:|---:|
+| 4 | 3,50 | 3,50 |
+| 8 | 6,33 | 6,33 |
+| 12 | 11,83 | 11,83 |
+| 16 | 16,00 | 16,33 |
+| 20 | 7,17 | 16,17 |
+| 24 | 6,67 | 16,33 |
+| 28 | 3,00 | 16,67 |
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+**D2.** Kiểm Little's law:
+Lấy trung bình `total_ms` của 137 request thành công, gọi `main-large` đúng một lần trong `results/baseline.requests.jsonl`, được 417,3 ms. 
+Dùng thời gian đầu cuối ở tải baseline làm xấp xỉ bảo thủ cho thời gian giữ slot vì nó còn gồm thời gian qua gateway và có thể gồm chờ hàng đợi. 
+Với `L = λ × W` và 6 slot, công suất ước lượng là `6 / 0,4173 ≈ 14,38 req/s`. `max_goodput_rps` đo được là 16,00 ở starter và 16,67 sau C. 
+Chênh lệch hợp lý với việc phép ước lượng dùng thời gian đầu cuối, còn ramp đo trên từng cửa sổ tải ngắn. Giá trị goodput cực đại ở tải cao vẫn đi kèm nhiều request bị từ chối hoặc trễ.
+
+**D3.** Số replica cho 60 req/s và giả định:
+Bậc cao nhất còn đạt mục tiêu trong lượt sau C là offered 12 req/s, với goodput 11,83 req/s, success 100% và p95 TTFT 384,2 ms (`results/ramp.csv`). Dùng 11,83 req/s làm công suất lập kế hoạch cho một cặp gateway–provider, cần `ceil(60 / 11,83) = 6` cặp, tức **6 provider và 6 gateway** nếu triển khai một gateway cho mỗi provider như cấu hình đo. 
+Khi chia đều, mỗi cặp nhận khoảng 10 req/s. Ước lượng giả định phần cứng, kích thước request, phân bố tenant và giới hạn token tương đương lượt đo. Số gateway tối thiểu cho kiến trúc dùng chung pool provider cần benchmark riêng vì lượt này chỉ đo một cặp.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
