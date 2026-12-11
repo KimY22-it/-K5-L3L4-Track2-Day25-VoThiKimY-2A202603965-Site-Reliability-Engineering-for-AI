@@ -19,8 +19,8 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": None,          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 1,               # total tries per model (1 = no retry)
+    "fallback_model": "fallback-small",
+    "max_attempts": 2,               # total tries per model, including the first call
     "request_timeout_s": 10.0,       # per provider call
     "max_inflight": 1000,            # gateway concurrency cap (C)
     "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
@@ -36,36 +36,69 @@ CONFIG = {
 def backoff_delay(attempt: int, retry_after_s: float | None, rng: random.Random) -> float:
     """Seconds to wait before retry number `attempt` (1 = first retry).
 
-    `retry_after_s` is the provider's `retry-after` header when it sent a 429,
-    else None. TODO: exponential backoff with full jitter, honour retry-after,
-    and cap the delay so a retry never blows the TTFT SLO on its own.
+    Cap the local jitter window and treat Retry-After as a minimum wait.
     """
-    return 0.0
+    base_delay_s = 0.05
+    max_jitter_s = 0.2
+    exponent = min(max(attempt - 1, 0), 2)
+    jitter_limit_s = min(max_jitter_s, base_delay_s * 2 ** exponent)
+    jitter_s = rng.uniform(0.0, jitter_limit_s)
+    return max(jitter_s, retry_after_s or 0.0)
 
 
 def is_retryable(status: int) -> bool:
-    """Which provider statuses are worth retrying? TODO: decide and justify."""
-    return False
+    """Retry rate limits, temporary service failures, and timeouts."""
+    return status in (429, 503, 504)
 
 
 # --------------------------------------------------------------------------
 # B2 · Circuit breaker (one instance per model)
 # --------------------------------------------------------------------------
 class CircuitBreaker:
-    """TODO: closed -> open after N consecutive failures -> half-open after
-    `reset_s` (let one probe through) -> closed on success / open on failure.
-    The starter never opens, so every request keeps hammering a dead model."""
+    """Open after consecutive failures, then admit one recovery probe."""
 
     def __init__(self, failure_threshold: int, reset_s: float):
         self.failure_threshold = failure_threshold
         self.reset_s = reset_s
         self.state = "closed"
+        self.failures = 0
+        self.retry_at = 0.0
+        self.probe_thread = None
+        self.lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self.lock:
+            if self.state == "closed":
+                return True
+            if self.state == "open" and now() >= self.retry_at:
+                self.state = "half-open"
+                self.probe_thread = threading.get_ident()
+                return True
+            return False
 
     def record(self, success: bool) -> None:
-        pass
+        with self.lock:
+            if self.state == "open":
+                return
+            if self.state == "half-open":
+                if self.probe_thread != threading.get_ident():
+                    return
+                self.probe_thread = None
+                if success:
+                    self.state = "closed"
+                    self.failures = 0
+                else:
+                    self._open()
+            elif success:
+                self.failures = 0
+            else:
+                self.failures += 1
+                if self.failures >= self.failure_threshold:
+                    self._open()
+
+    def _open(self) -> None:
+        self.state = "open"
+        self.retry_at = now() + self.reset_s
 
 
 # --------------------------------------------------------------------------

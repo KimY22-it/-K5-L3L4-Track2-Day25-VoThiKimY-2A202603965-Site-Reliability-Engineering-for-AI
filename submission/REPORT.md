@@ -26,12 +26,23 @@ SLO khả dụng 99% cho phép 1% request lỗi. Cửa sổ 30 ngày có `30 × 
 
 | Thay đổi | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
 |---|---|---|---|
-| starter (`results/before/chaos.json`) | _(điền)_ | _(điền)_ | _(điền)_ |
-| _(điền)_ | _(điền)_ | _(điền)_ | _(điền)_ |
+| starter (`results/before/chaos.json`) | 	76,81% / 167,8 ms / 1,0× | 0% / không có mẫu / 1,0× | 85,19% / 182,1 ms / 1,0× |
+| `is_retryable` (`results/b-retryable/chaos.json`) | 76,81% / 165,7 ms / 1,0× | 0% / không có mẫu / 1,0× | 85,19% / 188,4 ms / 1,0× |
+| `backoff_delay` (`results/b-backoff/chaos.json`) | 76,81% / 160,8 ms / 1,0× | 0% / không có mẫu / 1,0× | 85,19% / 258,2 ms / 1,0× |
+| `CircuitBreaker` (`results/b-breaker/chaos.json`) | 76,81% / 165,4 ms / 1,0× | 0% / không có mẫu / 0,13× | 85,19% / 227,9 ms / 1,0× |
+| `max_attempts` (`results/b-attempts/chaos.json`) | 91,30% / 190,6 ms / 1,188× | 0% / không có mẫu / 0,203× | 88,89% / 1.109,7 ms / 1,173× |
+| `fallback_model` (`results/b-fallback/chaos.json`) | 100% / 197,2 ms / 1,290× | 100% / 127,7 ms / 1,203× | 87,65% / 1.122,1 ms / 1,309× |
 
-**B2.** Status được retry và lý do: _(điền)_
+**B2.** Status được retry và lý do:
+Policy cho phép thử lại `429`, `503` và `504`. Với `429`, chờ ít nhất theo `Retry-After` nếu provider gửi header. `503` có thể là lỗi dịch vụ tạm thời, còn `504` cho biết lần gọi đã hết thời gian chờ. 
+Giới hạn một lần retry trên mỗi model và dùng backoff có full jitter để giãn các lần gọi. `400` cần sửa request và `401` cần sửa thông tin xác thực. 
+Gửi lại nguyên request trong hai trường hợp này thường lặp lỗi, tăng tải provider và kéo dài thời gian chờ. 
+Trong lượt cuối, `fallback_share` của `outage` là 100%, cho thấy model dự phòng phục vụ toàn bộ lượt thành công khi model chính sập (`results/b-fallback/chaos.json`).
 
-**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: _(điền)_
+**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`:
+Trong `ratelimit`, khi chuyển từ lượt breaker sang lượt có một lần retry, `success_rate` tăng từ 85,19% lên 88,89%, nhưng p95 TTFT tăng từ 227,9 ms lên 1.109,7 ms và `good_rate` giảm từ 85,19% xuống 82,72% (`results/b-breaker/chaos.json`, `results/b-attempts/chaos.json`). 
+Chờ `Retry-After` từ một giây trở lên đã vượt mục tiêu 800 ms của request phải đợi, trước cả thời gian xử lý lần gọi mới. Tôi chọn tôn trọng `Retry-After` và giới hạn một lần retry trên mỗi model để giữ cơ hội thành công khi provider hạn chế lưu lượng. 
+Đánh đổi này vẫn làm giảm tỷ lệ request thành công đúng hạn. Ở lượt cuối có fallback, `ratelimit` đạt 87,65% success và 80,25% good rate, với p95 TTFT 1.122,1 ms (`results/b-fallback/chaos.json`).
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
